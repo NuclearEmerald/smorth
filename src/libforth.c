@@ -16,10 +16,12 @@
 
 void populate_core_words(Program_State *ps);
 void populate_tool_words(Program_State *ps);
+void populate_exception_words(Program_State *ps);
 void populate_builtin_words(Program_State *ps)
 {
     populate_core_words(ps);
     populate_tool_words(ps);
+    populate_exception_words(ps);
 }
 
 bool sb_read_line(FILE *f, String_Builder *sb)
@@ -51,7 +53,7 @@ void load_library(const char *lib_path, Program_State *ps)
         sb_append_null(&ps->source);
         ps->parse_offset=0;
         
-        interpret(ps);
+        call_word(get_word(&ps->word_table, "interpret"), ps);
         ps->source.count=0;
     }
     fclose(f);
@@ -60,9 +62,68 @@ void load_library(const char *lib_path, Program_State *ps)
 
 // core words
 // --------------------------------------------------------------------------------------
-void dot_impl(int64_t num)
+void interpret_impl(Program_State *program_state)
 {
-    printf("%" PRId64 " ", num);
+    while (strcmp(program_state->source.items+program_state->parse_offset, "")!=0&&program_state->parse_offset<program_state->source.count)
+    {
+        Token token = next_token(program_state);
+        if (token.raw.count==0) continue;
+        if (token.kind==NUMBER) 
+        {
+            sb_free(token.raw);
+            if (program_state->compiling)
+            {
+                sb_insert_mov(&program_state->compiling_word->source, reg_make_ptr(get_register(1),0), get_register(0));
+                sb_insert_movabs(&program_state->compiling_word->source, get_register(5), (void *)token.as.number);
+                sb_insert_mov(&program_state->compiling_word->source, get_register(5), reg_make_ptr(get_register(0),0));
+                sb_insert_addimm(&program_state->compiling_word->source, reg_make_ptr(get_register(1), 0), 0x8);                
+            }
+            else *(program_state->sp++)=token.as.number;
+        }
+        else if (token.kind==FWORD)
+        {
+            Execution_Token *word = get_word(&program_state->word_table, token.as.word.data);
+            sb_free(token.raw);
+            
+            if(program_state->compiling)
+            {
+                if(word->imm) call_word(word, program_state);
+                else sb_insert_FORTH_call(&program_state->compiling_word->source, word);
+            }
+            else
+            {
+                call_word(word, program_state);
+                if (program_state->sp<program_state->stack) {printf("stack underflow\n"); exit(1);}
+            }
+        }
+    }
+}
+
+void refill_impl(Program_State *ps)
+{
+    char c;
+    ps->source.count=0;
+    while ((c = getchar())!='\n') sb_append(&ps->source, c);
+    sb_append_null(&ps->source);
+    ps->parse_offset=0;
+    *(ps->sp++)=(int64_t)true;
+}
+
+void dot_impl(Program_State *ps)
+{
+    char lut[] = "0123456789abcdefghijklmnopqrstuvwxyz",buf[65]={0}, *ptr=&buf[64];
+    bool neg=false;
+
+    int64_t num = *(--ps->sp);
+    if(num<0) neg=true;
+    while(num!=0)
+    {
+        *(--ptr)=lut[llabs(num%ps->base)];
+        num/=ps->base;
+    }
+    if(neg) *(--ptr)='-';
+    else if(ptr==&buf[64]) *(--ptr)='0';
+    printf("%s ", ptr);
     return;
 }
 
@@ -350,12 +411,12 @@ void find_impl(Program_State *ps)
     sb_free(name);
     if(word!=NULL)
     {
-        *(ps->sp++) = (int64_t)word;
+        *(ps->sp++) = *(int64_t*)&word;
         *(ps->sp++) = (word->imm) ? 1:-1;
     }
     else
     {
-        *(ps->sp++) = (int64_t)cs;
+        *(ps->sp++) = *(int64_t*)&cs;
         *(ps->sp++) = 0;
     }
 
@@ -378,7 +439,7 @@ void aligned_impl(Program_State *ps)
 
 void execute_impl(Program_State *ps)
 {
-    Execution_Token *word = (Execution_Token*)(--ps->sp);
+    Execution_Token *word = (Execution_Token*)*(--ps->sp);
     call_word(word, ps);
 }
 
@@ -680,6 +741,7 @@ void populate_core_words(Program_State *ps)
     src.count = 0;
         sb_insert_mov(&src, reg_make_ptr(get_register(1),0), get_register(5));
         sb_insert_movabs(&src, get_register(6), ps->stack);
+        sb_insert_mov(&src, reg_make_ptr(get_register(6),0), get_register(6));
         sb_insert_sub(&src, get_register(6), get_register(5));
         sb_insert_idivabs(&src, get_register(5), sizeof(int64_t));
         sb_insert_subimm(&src, get_register(5), 1);
@@ -690,16 +752,37 @@ void populate_core_words(Program_State *ps)
     create_word(&ps->word_table, "depth", src);
 
     src.count = 0;
+        sb_insert_movabs(&src, get_register(5), &ps->fsb);
+        sb_insert_mov(&src, reg_make_ptr(get_register(5),0), get_register(5));
+        sb_insert_get_rsp(&src, get_register(6));
+        sb_insert_sub(&src, get_register(6), get_register(5));
+        sb_insert_idivabs(&src, get_register(5), sizeof(int64_t));
+        sb_insert_subimm(&src, get_register(5), 2);
+        sb_insert_mov(&src, reg_make_ptr(get_register(1),0), get_register(0));
+        sb_insert_mov(&src, get_register(5), reg_make_ptr(get_register(0),0));
+        sb_insert_addimm(&src, reg_make_ptr(get_register(1), 0), 0x8);
+        sb_append_cstr(&src, "\xC3");
+    create_word(&ps->word_table, "rdepth", src);
+
+    src.count = 0;
     {
         String_Builder param_code = {0};
-            sb_insert_subimm(&param_code, reg_make_ptr(get_register(1), 0), 0x8);
-            sb_insert_mov(&param_code, reg_make_ptr(get_register(1), 0), get_register(1));
-            sb_insert_mov(&param_code, reg_make_ptr(get_register(1), 0), get_register(1));
+            sb_insert_movabs(&param_code, get_register(1), ps);
             sb_insert_C_call(&src, dot_impl, &param_code);
         sb_free(param_code);
         sb_append_cstr(&src, "\xC3");
     }
     create_word(&ps->word_table, ".", src);
+
+    src.count = 0;
+    {
+        sb_insert_mov(&src, reg_make_ptr(get_register(1),0), get_register(0));
+        sb_insert_movabs(&src, get_register(5), &ps->base);
+        sb_insert_mov(&src, get_register(5), reg_make_ptr(get_register(0),0));
+        sb_insert_addimm(&src, reg_make_ptr(get_register(1), 0), 0x8);
+        sb_append_cstr(&src, "\xC3");
+    }
+    create_word(&ps->word_table, "base", src);
 
     src.count = 0;
     {
@@ -933,6 +1016,79 @@ void populate_core_words(Program_State *ps)
         sb_append_cstr(&src, "\xC3");
     }
     create_word(&ps->word_table, "compile,", src);
+
+    src.count = 0;
+    {
+        String_Builder param_code = {0};
+            sb_insert_movabs(&param_code, get_register(1), ps);
+            sb_insert_C_call(&src, interpret_impl, &param_code);
+        sb_free(param_code);
+        sb_append_cstr(&src, "\xC3");
+    }
+    create_word(&ps->word_table, "interpret", src);
+
+    src.count = 0;
+    {
+        String_Builder param_code = {0};
+            sb_insert_movabs(&param_code, get_register(1), ps);
+            sb_insert_C_call(&src, refill_impl, &param_code);
+        sb_free(param_code);
+        sb_append_cstr(&src, "\xC3");
+    }
+    create_word(&ps->word_table, "refill", src);
+
+    src.count = 0;
+        sb_insert_mov(&src, reg_make_ptr(get_register(1),0), get_register(0));
+        sb_insert_mov(&src, get_register(0), reg_make_ptr(get_register(0),0));
+        sb_insert_addimm(&src, reg_make_ptr(get_register(1), 0), 0x8);
+        sb_append_cstr(&src, "\xC3");
+    create_word(&ps->word_table, "sp@", src);
+
+    src.count = 0;
+        sb_insert_subimm(&src, reg_make_ptr(get_register(1), 0), 0x8);
+        sb_insert_mov(&src, reg_make_ptr(get_register(1),0), get_register(0));
+        sb_insert_mov(&src, reg_make_ptr(get_register(0),0), get_register(5));
+        sb_insert_mov(&src, get_register(5), reg_make_ptr(get_register(1),0));
+        sb_append_cstr(&src, "\xC3");
+    create_word(&ps->word_table, "sp!", src);
+
+    src.count = 0;
+        sb_insert_movabs(&src, get_register(5), ps->stack);
+        sb_insert_mov(&src, reg_make_ptr(get_register(1),0), get_register(0));
+        sb_insert_mov(&src, get_register(5), reg_make_ptr(get_register(0),0));
+        sb_insert_addimm(&src, reg_make_ptr(get_register(1), 0), 0x8);
+        sb_append_cstr(&src, "\xC3");
+    create_word(&ps->word_table, "sb@", src);
+
+    src.count = 0;
+        sb_insert_get_rsp(&src, get_register(5));
+        sb_insert_addimm(&src, get_register(5), 0x10);
+        sb_insert_mov(&src, reg_make_ptr(get_register(1),0), get_register(0));
+        sb_insert_mov(&src, get_register(5), reg_make_ptr(get_register(0),0));
+        sb_insert_addimm(&src, reg_make_ptr(get_register(1), 0), 0x8);
+        sb_append_cstr(&src, "\xC3");
+    create_word(&ps->word_table, "rp@", src);
+
+    src.count = 0;
+        sb_insert_subimm(&src, reg_make_ptr(get_register(1), 0), 0x8);
+        sb_insert_mov(&src, reg_make_ptr(get_register(1),0), get_register(0));
+        sb_insert_mov(&src, reg_make_ptr(get_register(0),0), get_register(0));
+        sb_insert_pop(&src, get_register(5));
+        sb_insert_pop(&src, get_register(6));
+        sb_insert_set_rsp(&src, get_register(0));
+        sb_insert_push(&src, get_register(6));
+        sb_insert_push(&src, get_register(5));
+        sb_append_cstr(&src, "\xC3");
+    create_word(&ps->word_table, "rp!", src);
+
+    src.count = 0;
+        sb_insert_movabs(&src, get_register(5), &ps->fsb);
+        sb_insert_mov(&src, reg_make_ptr(get_register(5),0), get_register(5));
+        sb_insert_mov(&src, reg_make_ptr(get_register(1),0), get_register(0));
+        sb_insert_mov(&src, get_register(5), reg_make_ptr(get_register(0),0));
+        sb_insert_addimm(&src, reg_make_ptr(get_register(1), 0), 0x8);
+        sb_append_cstr(&src, "\xC3");
+    create_word(&ps->word_table, "rb@", src);
 
     src.count = 0;
         sb_insert_pop(&src, get_register(5));
@@ -1347,11 +1503,8 @@ void populate_tool_words(Program_State *ps)
     
     src.count = 0;
     {
-        String_Builder param_code = {0};
-            sb_insert_movabs(&param_code, get_register(1), ps->root_jmp);
-            sb_insert_movabs(&param_code, get_register(2), (void*)RJ_BYE);
-            sb_insert_C_call(&src, longjmp, &param_code);
-        sb_free(param_code);
+        sb_insert_movabs(&src, get_register(5), &ps->fsb);
+        sb_insert_set_rsp(&src, reg_make_ptr(get_register(5),0));
         sb_append_cstr(&src, "\xC3");
     }
     create_word(&ps->word_table, "bye", src);
@@ -1365,6 +1518,137 @@ void populate_tool_words(Program_State *ps)
         sb_append_cstr(&src, "\xC3");
     }
     create_word(&ps->word_table, ".s", src);
+
+    sb_free(src);
+}
+// --------------------------------------------------------------------------------------
+
+
+// tool words
+// --------------------------------------------------------------------------------------
+void catch_impl(Program_State *ps, void *rsp, void *rbp)
+{
+    Execution_Token *xt = *(Execution_Token**)(--ps->sp);
+    ps->ex_stack[ps->exi++] = (Exception_Stack_Item){.rsp=rsp, .rbp=rbp, .sp=ps->sp};
+    call_word(xt, ps);
+    ps->exi--;
+    *(ps->sp++) = 0;
+}
+
+void throw_impl(Program_State *ps)
+{
+    int64_t code = *(--ps->sp);
+    if(code!=0) {
+        if(ps->exi==0)
+        {
+            switch(code)
+            {
+                case -1:
+                    ps->sp=ps->stack;
+                    printf("ABORTED\n");
+                    call_word(get_word(&ps->word_table, "quit"), ps);
+                    break;
+                case -2:
+                    String_View sv;
+                    sv.count=(size_t)*(--ps->sp);
+                    sv.data=(const char*)*(--ps->sp);
+                    ps->sp=ps->stack;
+                    printf("ABORTED: "SV_Fmt"\n", SV_Arg(sv));
+                    call_word(get_word(&ps->word_table, "quit"), ps);
+                    break;
+                default:
+                    printf("UNCAUGHT EXCEPTION: %"PRId64"\n", code);
+                    ps->compiling=false;
+                    ps->compiling_word=NULL;
+                    break;
+            }
+        }
+        else
+        {
+            Exception_Stack_Item ex = ps->ex_stack[--ps->exi];
+            switch(code)
+            {
+                case -1:
+                    ps->sp=ps->stack;
+                    *(ps->sp++) = code;
+                    asm volatile 
+                    (
+                        "movq %0, %%rsp         \n"
+                      "\tpopq %%rax             \n"
+                      "\tmovq %1, %%rbp         \n"
+                      "\tmovq %1, %%rsp         \n"
+                      "\tmovq %2, %%"ASM_REG(1)"\n"
+                      "\tjmp *%%rax               "
+                        :
+                        : "r"(ex.rsp), "r"(ps->fsb), "r"(&ps->sp)
+                        : "rax"
+                    );
+                    break;
+                case -2:
+                    int64_t len=*(--ps->sp);
+                    int64_t msg=*(--ps->sp);
+                    ps->sp=ps->stack;
+                    *(ps->sp++)=msg;
+                    *(ps->sp++)=len;
+                    *(ps->sp++) = code;
+                    asm volatile 
+                    (
+                        "movq %0, %%rsp         \n"
+                      "\tpopq %%rax             \n"
+                      "\tmovq %1, %%rbp         \n"
+                      "\tmovq %1, %%rsp         \n"
+                      "\tmovq %2, %%"ASM_REG(1)"\n"
+                      "\tjmp *%%rax               "
+                        :
+                        : "r"(ex.rsp), "r"(ps->fsb), "r"(&ps->sp)
+                        : "rax"
+                    );
+                    break;
+                default:
+                    ps->sp=ex.sp;
+                    *(ps->sp++) = code;
+                    asm volatile 
+                    (
+                        "movq %0, %%rsp         \n"
+                      "\tmovq %1, %%rbp         \n"
+                      "\tmovq %2, %%"ASM_REG(1)"\n"
+                      "\tret                      "
+                        :
+                        : "r"(ex.rsp), "r"(ex.rbp), "r"(&ps->sp)
+                    );
+                    break;
+            }
+        }
+    }
+}
+
+void populate_exception_words(Program_State *ps)
+{
+    String_Builder src = {0};
+
+    src.count = 0;
+    {
+        sb_insert_get_rsp(&src, get_register(5));
+        sb_insert_mov(&src, REG_RBP, get_register(6));
+        String_Builder param_code = {0};
+            sb_insert_movabs(&param_code, get_register(1), ps);
+            sb_insert_mov(&param_code, get_register(5), get_register(2));
+            sb_insert_mov(&param_code, get_register(6), get_register(3));
+            sb_insert_C_call(&src, catch_impl, &param_code);
+        sb_free(param_code);
+        sb_append_cstr(&src, "\xC3");
+    }
+    create_word(&ps->word_table, "catch", src);
+
+    src.count = 0;
+    {
+        String_Builder param_code = {0};
+            sb_insert_movabs(&param_code, get_register(1), ps);
+            sb_insert_C_call(&src, throw_impl, &param_code);
+        sb_free(param_code);
+        sb_append_cstr(&src, "\xC3");
+    }
+    create_word(&ps->word_table, "throw", src);
 
     sb_free(src);
 }

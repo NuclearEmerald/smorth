@@ -46,12 +46,28 @@ void sb_insert_C_call(String_Builder *sb, void *fp, String_Builder *param_code)
     return;
 }
 
+void sb_insert_FORTH_call(String_Builder *sb, Execution_Token *word)
+{
+    sb_insert_push(sb, get_register(3));
+    sb_insert_movabs(sb, get_register(3), word->dataptr);
+    sb_insert_call(sb, word->codeptr);
+    sb_insert_pop(sb, get_register(3));
+    return;
+}
+
 void sb_insert_call(String_Builder *sb, void *fp)
 {
     sb_insert_movabs(sb, REG_RAX, fp);
     sb_append(sb, '\xFF');
     sb_append(sb, '\xD0'|RAX);
     return;
+}
+
+size_t sb_start_rel_call(String_Builder *sb)
+{
+    sb_append(sb, '\xE8');
+    sb_append_buf(sb, "\x00\x00\x00\x00", 4);
+    return sb->count;
 }
 
 void sb_insert_rel_call(String_Builder *sb, size_t jmp_handle)
@@ -337,6 +353,62 @@ void sb_insert_sar(String_Builder *sb, Register reg, Register v)
 
     sb_insert_pop(sb, (Register){.id=RCX, .kind=REGISTER});
 }
+
+
+void sb_insert_set_rspabs(String_Builder *sb, void *v)
+{
+    sb_append_cstr(sb, "\x48\xBC");
+    sb_append_buf(sb, &v, sizeof(void*));
+}
+
+void sb_insert_set_rsp(String_Builder *sb, Register reg)
+{
+    sb_append(sb, '\x48'|((reg.id&8)?0x1:0x0));
+    sb_append(sb, '\x8B');
+    sb_append(sb, (reg.kind<<6)|(4<<3)|(reg.id&7));
+    if(reg.kind==POINTER8) sb_append(sb, reg.as.pointer8);
+    if(reg.kind==POINTER32) sb_append_buf(sb, &reg.as.pointer32, sizeof(int32_t));
+}
+
+void sb_insert_get_rsp(String_Builder *sb, Register reg)
+{
+    sb_append(sb, '\x48'|((reg.id&8)?0x1:0x0));
+    sb_append(sb, '\x89');
+    sb_append(sb, (reg.kind<<6)|(4<<3)|(reg.id&7));
+    if(reg.kind==POINTER8) sb_append(sb, reg.as.pointer8);
+    if(reg.kind==POINTER32) sb_append_buf(sb, &reg.as.pointer32, sizeof(int32_t));
+}
+
+void sb_insert_add_rspimm(String_Builder *sb, int32_t v)
+{
+    sb_append_cstr(sb, "\x48\x81\xC4");
+    sb_append_buf(sb, &v, sizeof(int32_t));
+}
+
+void sb_insert_add_rsp(String_Builder *sb, Register reg)
+{
+    sb_append(sb, '\x48'|((reg.id&8)?0x1:0x0));
+    sb_append(sb, '\x03');
+    sb_append(sb, (reg.kind<<6)|(4<<3)|(reg.id&7));
+    if(reg.kind==POINTER8) sb_append(sb, reg.as.pointer8);
+    if(reg.kind==POINTER32) sb_append_buf(sb, &reg.as.pointer32, sizeof(int32_t));
+}
+
+void sb_insert_sub_rspimm(String_Builder *sb, int32_t v)
+{
+    sb_append_cstr(sb, "\x48\x81\xEC");
+    sb_append_buf(sb, &v, sizeof(int32_t));
+}
+
+void sb_insert_sub_rsp(String_Builder *sb, Register reg)
+{
+    sb_append(sb, '\x48'|((reg.id&8)?0x1:0x0));
+    sb_append(sb, '\x2B');
+    sb_append(sb, (reg.kind<<6)|(4<<3)|(reg.id&7));
+    if(reg.kind==POINTER8) sb_append(sb, reg.as.pointer8);
+    if(reg.kind==POINTER32) sb_append_buf(sb, &reg.as.pointer32, sizeof(int32_t));
+}
+
 
 void sb_insert_cmpimm(String_Builder *sb, Register reg, int32_t v)
 {

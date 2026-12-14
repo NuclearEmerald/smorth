@@ -61,7 +61,15 @@ Control_Flow_Stack_Item;
 
 typedef struct
 {
-    jmp_buf root_jmp;
+    void *rsp;
+    void *rbp;
+    int64_t *sp;
+}
+Exception_Stack_Item;
+
+typedef struct
+{
+    void *fsb;
 
     Word_Table word_table;
 
@@ -73,11 +81,15 @@ typedef struct
 
     String_Builder source;
     size_t parse_offset;
+    int64_t base;
 
     int64_t compiling;
     Execution_Token *compiling_word;
     Control_Flow_Stack_Item cf_stack[1024];
     size_t cfi;
+
+    Exception_Stack_Item ex_stack[1024];
+    size_t exi;
 }
 Program_State;
 
@@ -89,8 +101,7 @@ typedef enum
 }
 ROOT_JMP_TYPES;
 
-
-void interpret(Program_State *program_state);
+void FORTH_entry(Program_State *ps);
 
 Token next_token(Program_State *ps);
 void compile_word(Execution_Token *word);
@@ -100,6 +111,5 @@ void create_word_imm(Word_Table *word_table, const char *name, String_Builder so
 void free_word(Execution_Token *word);
 Execution_Token *get_word(Word_Table *word_table, const char *name);
 void call_word(Execution_Token *word, Program_State *program_state);
-void sb_insert_FORTH_call(String_Builder *sb, Execution_Token *word);
 
 #endif

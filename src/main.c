@@ -15,17 +15,25 @@ int main(int argc, char **argv)
     Program_State program_state = {0};
     program_state.sp = program_state.stack;
     program_state.dp = program_state.data;
+    program_state.base=10;
     sb_append_null(&program_state.source);
     
     populate_builtin_words(&program_state);
     load_library("lib/core.fth", &program_state);
 
-    bool st=false;
     shift(argv, argc);
     while (argc)
     {
         char *arg = shift(argv, argc);
-        if (strcmp(arg, "-st")==0) st=true;
+        if (strcmp(arg, "-st")==0) 
+        {
+            program_state.source.count=0;
+            sb_append_cstr(&program_state.source, ": __post .s ;");
+            sb_append_null(&program_state.source);
+            program_state.parse_offset=0;
+            call_word(get_word(&program_state.word_table, "interpret"), &program_state);
+            program_state.source.count=0;
+        }
         else
         {
             String_View source = sv_from_cstr(arg);
@@ -38,33 +46,30 @@ int main(int argc, char **argv)
         }
     }
 
+    if(!get_word(&program_state.word_table, "__pre"))
+    {
+        program_state.source.count=0;
+        sb_append_cstr(&program_state.source, ": __pre ;");
+        sb_append_null(&program_state.source);
+        program_state.parse_offset=0;
+        call_word(get_word(&program_state.word_table, "interpret"), &program_state);
+        program_state.source.count=0;
+    }
+
+    if(!get_word(&program_state.word_table, "__post"))
+    {
+        program_state.source.count=0;
+        sb_append_cstr(&program_state.source, ": __post ;");
+        sb_append_null(&program_state.source);
+        program_state.parse_offset=0;
+        call_word(get_word(&program_state.word_table, "interpret"), &program_state);
+        program_state.source.count=0;
+    }
+
+
     printf("SMORTH v0.5\nby (re)tur(n) 0;\nthe bye word can be used at any time to quit\n");
 
-    switch(setjmp(program_state.root_jmp))
-    {
-        case RJ_NORMAL:
-            while (true)
-            {
-                program_state.source.count=0;
-                char c;
-                while ((c = getchar())!='\n') sb_append(&program_state.source, c);
-                sb_append_null(&program_state.source);
-                program_state.parse_offset=0;
-                
-                interpret(&program_state);
-                if(st)
-                {
-                    program_state.source.count=0;
-                    sb_append_cstr(&program_state.source, ".s");
-                    sb_append_null(&program_state.source);
-                    program_state.parse_offset=0;
-                    interpret(&program_state);
-                }
-                printf("ok\n");
-            } break;
-        case RJ_QUIT: TODO("haven't done this yet");
-        case RJ_BYE: break;
-    }
+    FORTH_entry(&program_state);
 
     sb_free(program_state.source);
     da_foreach(Execution_Token*, word, &program_state.word_table) free_word(*word);

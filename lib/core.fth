@@ -56,7 +56,6 @@
     constant 
 ;
 
-variable base
 : decimal 10 base ! ;
 : hex 16 base ! ;
 
@@ -123,28 +122,53 @@ variable base
 ;
 
 : accept
-    dup 0<> if
-        2>r 0
-        begin
-            key dup 10 <> 
-            over 13 <> =
-        while
-            dup 8 = if
-                over 0> if 
-                    dup emit bl emit emit 1-
-                else drop
-                then
-            else
-                over r@ > if drop
+    dup 0= if 2drop 0 exit then
+    2>r 0
+    begin
+        key dup 10 <> 
+        over 13 <> and
+    while
+        dup 8 = if
+            over 0> if 
+                dup emit bl emit emit 1-
+            else drop
+            then
+        else
+            over r@ < if
+                dup emit
+                over 2r@ drop +
+                c! 1+
+            else drop
+            then
+        then
+    repeat
+    drop cr
+    2r> 2drop
+;
+
+: quit
+    rb@ rp!
+    postpone [
+    begin
+        refill
+    while
+        [ here bl word __pre dup c@ 1+ here swap dup allot move ] literal find drop execute
+        ['] interpret catch
+        >r [ here bl word __post dup c@ 1+ here swap dup allot move ] literal find drop execute r>
+        dup 0= if drop
+            state @ 0= if ." ok" else ." compiled" then cr
+        else 
+            dup -1 = if drop
+                ." ABORTED" cr
+            else 
+                dup -2 = if drop
+                    ." ABORTED: " type cr
                 else
-                    dup emit
-                    over 2r@ drop +
-                    c! 1+
+                    ." UNCAUGHT EXCEPTION #" . cr
                 then
             then
-        repeat
-        drop 2r>
-    then 2drop
+        then
+    repeat bye
 ;
 
 

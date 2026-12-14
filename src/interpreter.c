@@ -1,56 +1,123 @@
 #include <interpreter.h>
 #include <codegen.h>
 
-void interpret(Program_State *program_state)
+
+void *exallocsb(String_Builder *sb);
+void exfreesb(void *ptr, size_t len);
+
+void FORTH_entry(Program_State *ps)
 {
-    while (strcmp(program_state->source.items+program_state->parse_offset, "")!=0&&program_state->parse_offset<program_state->source.count)
-    {
-        Token token = next_token(program_state);
-        if (token.raw.count==0) continue;
-        if (token.kind==NUMBER) 
-        {
-            if (program_state->compiling)
-            {
-                sb_insert_mov(&program_state->compiling_word->source, reg_make_ptr(get_register(1),0), get_register(0));
-                sb_insert_movabs(&program_state->compiling_word->source, get_register(5), (void *)token.as.number);
-                sb_insert_mov(&program_state->compiling_word->source, get_register(5), reg_make_ptr(get_register(0),0));
-                sb_insert_addimm(&program_state->compiling_word->source, reg_make_ptr(get_register(1), 0), 0x8);                
-            }
-            else
-            {
-                *program_state->sp=token.as.number;
-                program_state->sp++;
-            }
-        }
-        else if (token.kind==FWORD)
-        {
-            if(program_state->compiling)
-            {
-                Execution_Token *word = get_word(&program_state->word_table, token.as.word.data);
-                if(word->imm) call_word(word, program_state);
-                else sb_insert_FORTH_call(&program_state->compiling_word->source, word);
-            }
-            else
-            {
-                Execution_Token *word = get_word(&program_state->word_table, token.as.word.data);
-                call_word(word, program_state);
-                if (program_state->sp<program_state->stack) {printf("stack underflow\n"); exit(1);}
-            }
-        }
-        sb_free(token.raw);
-    }
+    String_Builder src = {};
+        sb_insert_movabs(&src, get_register(5), &ps->fsb);
+        sb_insert_get_rsp(&src, reg_make_ptr(get_register(5),0));
+        sb_insert_FORTH_call(&src, get_word(&ps->word_table, "quit"));
+
+   void(*body)(int64_t**, double**, int64_t*) = exallocsb(&src);
+   body(&ps->sp, NULL, NULL);
+
+   exfreesb(body, src.count);
+   sb_free(src);
 }
 
+int digit_getvalue(char c) 
+{
+    if(isdigit(c)) return c-'0';
+    if(isalpha(c)) return tolower(c)-'a'+10;
+    return -1;
+}
 
-bool forth_isnumber(const char *raw)
+bool forth_isnumber(Program_State *ps, const char *raw)
 {
     size_t i = 0;
-    if (raw[i]=='-' || raw[i]=='+') i++;
-    while (i<strlen(raw) && isdigit(raw[i])) i++;
-    if (raw[i]=='.') while (i<strlen(raw) && isdigit(raw[i])) i++;
-    while (i<strlen(raw) && isspace(raw[i])) i++;
-    if (i!=strlen(raw) || !isdigit(raw[i-1]) || i==0) return false;
+    switch (raw[i++])
+    {
+        case '#':
+            if (raw[i]=='-') i++;
+            while (i<strlen(raw) && isdigit(raw[i])) i++;
+            if (i!=strlen(raw) || !isdigit(raw[i-1]) || i==0) return false;
+            break;
+
+        case '$':
+            if (raw[i]=='-') i++;
+            while (i<strlen(raw) && isxdigit(raw[i])) i++;
+            if (i!=strlen(raw) || !isxdigit(raw[i-1]) || i==0) return false;
+            break;
+
+        case '%':
+            if (raw[i]=='-') i++;
+            while (i<strlen(raw) && (raw[i]=='0'||raw[i]=='1')) i++;
+            if (i!=strlen(raw) || !(raw[i-1]=='0'||raw[i-1]=='1') || i==0) return false;
+            break;
+
+        case '\'':
+            if (i<strlen(raw)) i++;
+            if (i!=strlen(raw) || raw[i]!='\'' || i==0) return false;
+            break;
+        
+        default:
+            if(raw[i-1]!='-') i--;
+            while (i<strlen(raw) && isalnum(raw[i]) && digit_getvalue(raw[i])<ps->base) i++;
+            if (i!=strlen(raw) || !isalnum(raw[i-1]) || !(digit_getvalue(raw[i-1])<ps->base) || i==0) return false;
+            break;
+    }
     return true;
+}
+
+int64_t forth_getnumber(Program_State *ps, const char *raw)
+{
+    size_t i = 0;
+    int64_t num=0;
+    bool neg=false;
+    switch (raw[i++])
+    {
+        case '#':
+            if (raw[i]=='-') {i++; neg=true;}
+            while (i<strlen(raw) && isdigit(raw[i]))
+            {
+                num*=10;
+                num+=digit_getvalue(raw[i++]);
+            }
+            if (i!=strlen(raw) || !isdigit(raw[i-1]) || i==0) UNREACHABLE("invalid number");
+            break;
+
+        case '$':
+            if (raw[i]=='-') {i++; neg=true;}
+            while (i<strlen(raw) && isxdigit(raw[i]))
+            {
+                num*=16;
+                num+=digit_getvalue(raw[i++]);
+            }
+            if (i!=strlen(raw) || !isxdigit(raw[i-1]) || i==0) UNREACHABLE("invalid number");
+            break;
+
+        case '%':
+            if (raw[i]=='-') {i++; neg=true;}
+            while (i<strlen(raw) && (raw[i]=='0'||raw[i]=='1')) 
+            {
+                num*=2;
+                num+=digit_getvalue(raw[i++]);
+            }
+            if (i!=strlen(raw) || !(raw[i-1]=='0'||raw[i-1]=='1') || i==0) UNREACHABLE("invalid number");
+            break;
+
+        case '\'':
+            if (i<strlen(raw)) {num=raw[i]; i++;}
+            if (i!=strlen(raw) || raw[i]!='\'' || i==0) UNREACHABLE("invalid number");
+            break;
+        
+        default:
+            if(raw[i-1]!='-') i--;
+            else neg=true;
+            while (i<strlen(raw) && isalnum(raw[i]) && digit_getvalue(raw[i])<ps->base)
+            {
+                num*=ps->base;
+                num+=digit_getvalue(raw[i++]);
+            }
+            if (i!=strlen(raw) || !isalnum(raw[i-1]) || !(digit_getvalue(raw[i-1])<ps->base) || i==0) UNREACHABLE("invalid number");
+            break;
+    }
+    if(neg) num=-num;
+    return num;
 }
 
 Token next_token(Program_State  *ps)
@@ -67,19 +134,15 @@ Token next_token(Program_State  *ps)
     }
 
     if (get_word(&ps->word_table, raw.items)) return (Token){.kind=FWORD, .raw=raw, .as.word=sb_to_sv(raw)};
-    if (forth_isnumber(raw.items))
+    if (forth_isnumber(ps,raw.items))
     {
-        int64_t number = atoll(raw.items);
+        int64_t number = forth_getnumber(ps,raw.items);
         if ((strcmp(raw.items, "0") && strcmp(raw.items, "-0") && strcmp(raw.items, "+0")) && number==0) exit(1);
         return (Token){.kind=NUMBER, .raw=raw, .as.number=number};
     }
     printf("word ( %s ) not defined\n", raw.items); 
     exit(1);
 }
-
-
-void *exallocsb(String_Builder *sb);
-void exfreesb(void *ptr, size_t len);
 
 
 void compile_word(Execution_Token *word) { word->codeptr = exallocsb(&word->source); }
@@ -124,15 +187,6 @@ Execution_Token *get_word(Word_Table *word_table, const char *name)
 void call_word(Execution_Token *word, Program_State *program_state)
 {
     word->codeptr(&program_state->sp, NULL, word->dataptr);
-}
-
-void sb_insert_FORTH_call(String_Builder *sb, Execution_Token *word)
-{
-    sb_insert_push(sb, get_register(3));
-    sb_insert_movabs(sb, get_register(3), word->dataptr);
-    sb_insert_call(sb, word->codeptr);
-    sb_insert_pop(sb, get_register(3));
-    return;
 }
 
 

@@ -2,6 +2,28 @@
 #define CODEGEN_H
 
 #include <nob.h>
+#include <interpreter.h>
+
+
+#ifdef _WIN32
+    #define __AR0 "rax" 
+    #define __AR1 "rcx" 
+    #define __AR2 "rdx" 
+    #define __AR3 "r8" 
+    #define __AR4 "r9" 
+    #define __AR5 "rdi" 
+    #define __AR6 "rsi"
+#else
+    #define __AR0 "rax" 
+    #define __AR1 "rdi" 
+    #define __AR2 "rsi" 
+    #define __AR3 "rcx" 
+    #define __AR4 "rdx" 
+    #define __AR5 "r8" 
+    #define __AR6 "r9"
+#endif
+
+#define ASM_REG(reg) __AR##reg
 
 
 #define PROLOGUE(sb) { sb_append_cstr(sb, "\x55\x48\x89\xE5\x48\x83\xEC\x40"); sb_insert_mov(sb, get_register(1), reg_make_ptr(REG_RBP,-8)); sb_insert_mov(sb, get_register(2), reg_make_ptr(REG_RBP,-16)); sb_insert_mov(sb, get_register(3), reg_make_ptr(REG_RBP,-24)); }
@@ -58,7 +80,9 @@ COND_FLAGS;
 #define REG_RBP (Register){.id=RBP, .kind=REGISTER}
 
 void sb_insert_C_call(String_Builder *sb, void *fp, String_Builder *param_code);
+void sb_insert_FORTH_call(String_Builder *sb, Execution_Token *word);
 void sb_insert_call(String_Builder *sb, void *fp);
+size_t sb_start_rel_call(String_Builder *sb);
 void sb_insert_rel_call(String_Builder *sb, size_t jmp_handle);
 
 void sb_insert_ze(String_Builder *sb, Register reg);
@@ -99,6 +123,14 @@ void sb_insert_cmp(String_Builder *sb, Register src, Register dst);
 void sb_insert_pushimm(String_Builder *sb, int32_t v);
 void sb_insert_push(String_Builder *sb, Register reg);
 void sb_insert_pop(String_Builder *sb, Register reg);
+
+void sb_insert_set_rspabs(String_Builder *sb, void *v);
+void sb_insert_set_rsp(String_Builder *sb, Register reg);
+void sb_insert_get_rsp(String_Builder *sb, Register reg);
+void sb_insert_add_rspimm(String_Builder *sb, int32_t reg);
+void sb_insert_add_rsp(String_Builder *sb, Register reg);
+void sb_insert_sub_rspimm(String_Builder *sb, int32_t reg);
+void sb_insert_sub_rsp(String_Builder *sb, Register reg);
 
 void sb_insert_get_flagimm(String_Builder *sb, Register reg, int32_t v, COND_FLAGS flag);
 void sb_insert_get_flag(String_Builder *sb, Register src, Register dst, COND_FLAGS flag);
